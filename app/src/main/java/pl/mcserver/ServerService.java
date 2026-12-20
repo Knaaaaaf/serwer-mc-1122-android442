@@ -27,6 +27,7 @@ public class ServerService extends Service {
     private static volatile boolean starting = false;
     private static final Handler H = new Handler(Looper.getMainLooper());
     private PowerManager.WakeLock wl;
+    private static volatile long startMs;
 
     public static boolean isRunning() { return proc != null; }
 
@@ -140,6 +141,7 @@ public class ServerService extends Service {
             env.put("LD_LIBRARY_PATH", old == null ? lib : lib + ":" + old);
             env.put("HOME", dir.getAbsolutePath());
 
+            startMs = System.currentTimeMillis();
             log("[app] start: " + java + " -Xmx" + ram + "M -jar " + jar.getName());
             proc = pb.start();
             state();
@@ -149,6 +151,7 @@ public class ServerService extends Service {
             while ((line = br.readLine()) != null) log(line);
             int code = proc.waitFor();
             log("[app] serwer zakonczony, kod " + code);
+            if (code != 0 && code != 143 && System.currentTimeMillis() - startMs < 60000) diag(java, home, dir);
             if (code == 137 || code == 9)
                 log("[app] Android ubil proces (brak pamieci RAM) - zmniejsz pole RAM (MB), np. do 192-256");
             else if (code == 134 || code == 139 || code == 132 || code == 4)
@@ -176,5 +179,57 @@ public class ServerService extends Service {
             try { Thread.sleep(20000); } catch (InterruptedException ignored) {}
             if (proc == p) { log("[app] wymuszam zamkniecie"); p.destroy(); }
         }}).start();
+    }
+
+    private static String sh(String... cmd) {
+        try {
+            ProcessBuilder b = new ProcessBuilder(cmd);
+            b.redirectErrorStream(true);
+            Process q = b.start();
+            BufferedReader r = new BufferedReader(new InputStreamReader(q.getInputStream(), "UTF-8"));
+            StringBuilder sb = new StringBuilder(); String l; int n = 0;
+            while ((l = r.readLine()) != null && n++ < 200) sb.append(l).append('\n');
+            q.waitFor();
+            return sb.toString();
+        } catch (Throwable e) { return "(blad: " + e + ")\n"; }
+    }
+
+    /** Diagnostyka po nieudanym starcie Javy: test -version, logcat (komunikaty linkera), translator ARM. */
+    private void diag(File java, File home, File dir) {
+        try {
+            log("[diag] ---- DIAGNOSTYKA (zrob zrzut ekranu tej konsoli) ----");
+            log("[diag] /system/lib/arm: " + (new File("/system/lib/arm/libc.so").exists() ? "jest libc.so" : "BRAK libc.so"));
+            log("[diag] binfmt arm_exe: " + new File("/proc/sys/fs/binfmt_misc/arm_exe").exists()
+                    + ", houdini: " + new File("/system/bin/houdini").exists());
+            String lib = home + "/lib/aarch32/jli:" + home + "/lib/aarch32:" + home + "/lib/aarch32/client";
+            String[][] tests = {
+                {java.getAbsolutePath(), "-version"},
+                {java.getAbsolutePath(), "-Xint", "-Xmx64M", "-Xss512k", "-XX:+UseSerialGC", "-version"},
+            };
+            for (String[] t : tests) {
+                ProcessBuilder b = new ProcessBuilder(t);
+                b.redirectErrorStream(true);
+                b.environment().put("JAVA_HOME", home.getAbsolutePath());
+                b.environment().put("LD_LIBRARY_PATH", lib);
+                Process q = b.start();
+                BufferedReader r = new BufferedReader(new InputStreamReader(q.getInputStream(), "UTF-8"));
+                StringBuilder sb = new StringBuilder(); String l;
+                while ((l = r.readLine()) != null) sb.append(l).append(" | ");
+                int c = q.waitFor();
+                log("[diag] " + java.getName() + " " + t[1] + (t.length > 2 ? " ..." : "") + " -> kod " + c + " " + sb);
+            }
+            String lc = sh("logcat", "-d", "-v", "brief", "-t", "300");
+            int shown = 0;
+            for (String l : lc.split("\n")) {
+                String lo = l.toLowerCase();
+                if (lo.contains("linker") || lo.contains("dlopen") || lo.contains("cannot") || lo.contains("houdini")
+                        || lo.contains("java") || lo.contains("libjvm") || lo.contains("libjli") || lo.contains("signal")
+                        || lo.contains("fatal") || lo.contains("abort") || lo.contains("libc")) {
+                    log("[logcat] " + l); if (++shown >= 25) break;
+                }
+            }
+            if (shown == 0) log("[diag] logcat: brak istotnych wpisow");
+            log("[diag] ---- KONIEC DIAGNOSTYKI ----");
+        } catch (Throwable e) { log("[diag] blad diagnostyki: " + e); }
     }
 }
