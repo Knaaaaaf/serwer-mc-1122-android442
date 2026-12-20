@@ -1,0 +1,68 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Znajdz projekt w repo (settings.gradle)
+        run: |
+          S=$(find . -maxdepth 3 -name settings.gradle -not -path "./.git/*" | head -1)
+          if [ -z "$S" ]; then
+            echo "Nie znaleziono settings.gradle w repo. Zawartosc:"; ls -la; exit 1
+          fi
+          echo "PROJ=$(dirname "$S")" >> "$GITHUB_ENV"
+          echo "Projekt: $(dirname "$S")"
+
+      - name: Sprawdz i napraw pliki Gradle (build.gradle z app/ nie moze byc w glownym katalogu)
+        working-directory: ${{ env.PROJ }}
+        run: |
+          [ -f app/build.gradle ] || { echo "BRAK app/build.gradle - wgraj folder app/ razem z podfolderami"; ls -la; exit 1; }
+          grep -q "com.android.application" app/build.gradle || { echo "app/build.gradle ma zla zawartosc"; exit 1; }
+          [ -f app/src/main/AndroidManifest.xml ] || { echo "BRAK app/src/main/AndroidManifest.xml"; find . -not -path "./.git/*" | head -50; exit 1; }
+          cat > build.gradle <<'EOG'
+          buildscript {
+              repositories { google(); mavenCentral() }
+              dependencies { classpath 'com.android.tools.build:gradle:7.4.2' }
+          }
+          allprojects { repositories { google(); mavenCentral() } }
+          EOG
+          sed -i 's/^          //' build.gradle
+          printf 'rootProject.name = "MCServer"\ninclude ":app"\n' > settings.gradle
+          echo "== build.gradle:"; cat build.gradle
+
+      - name: Android SDK - licencje i platforma 33
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-33" "build-tools;30.0.3" || true
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "7.6.4"
+
+      - name: Pobierz JRE 8 dla Androida 4.4 (ARM32)
+        run: bash "$PROJ/get-jre.sh"
+
+      - name: Zbuduj APK
+        working-directory: ${{ env.PROJ }}
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Sprawdz APK
+        run: |
+          A=$(ls "$PROJ"/app/build/outputs/apk/debug/*.apk | head -1)
+          ls -la "$A"
+          unzip -l "$A" | grep -E "jre8-arm.tar.gz|paper.jar|classes.dex"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MCServer-apk
+          path: ${{ env.PROJ }}/app/build/outputs/apk/debug/*.apk
