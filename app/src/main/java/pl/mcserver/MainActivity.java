@@ -181,10 +181,13 @@ public class MainActivity extends Activity implements ServerService.Listener {
                 // 2) JRE: archiwum jre* z karty SD -> URL z pola -> wbudowane w aplikacje
                 File jre = ServerService.jreDir(MainActivity.this);
                 File arch = null; boolean tmp = false;
+                final String devAbi = String.valueOf(android.os.Build.CPU_ABI).toLowerCase();
+                final boolean devX86 = devAbi.startsWith("x86");
                 File[] list = sd.listFiles();
                 if (list != null) for (File f : list) {
                     String n = f.getName().toLowerCase();
-                    if (n.contains("jre") && (n.endsWith(".zip") || n.endsWith(".tar") || n.endsWith(".tar.xz")
+                    boolean wrongArch = devX86 ? (n.contains("arm") && !n.contains("x86")) : n.contains("x86");
+                    if (!wrongArch && n.contains("jre") && (n.endsWith(".zip") || n.endsWith(".tar") || n.endsWith(".tar.xz")
                             || n.endsWith(".txz") || n.endsWith(".tar.gz") || n.endsWith(".tgz"))) { arch = f; break; }
                 }
                 if (arch == null && jreUrl.length() > 0) {
@@ -203,11 +206,15 @@ public class MainActivity extends Activity implements ServerService.Listener {
                 } else if (ServerService.findJava(jre, 3) == null || !new File(jre, ".installed").isFile()) {
                     deleteRec(jre);
                     InputStream bundledJre = null;
-                    try { bundledJre = getAssets().open("jre8-arm.tar.gz"); } catch (IOException noAsset) { }
+                    try { bundledJre = getAssets().open(devX86 ? "jre8-x86.tar.gz" : "jre8-arm.tar.gz"); } catch (IOException noAsset) { }
                     if (bundledJre != null) {
                         ServerService.log("[app] rozpakowuje wbudowane JRE 8 (ok. 100 MB, to potrwa 1-3 min)...");
                         Archive.extract(bundledJre, jre);
                     } else {
+                        if (devX86) {
+                            ServerService.log("[app] W APK nie ma jre8-x86.tar.gz. Skopiuj plik jre8-x86.tar.gz do /sdcard/MCServer/ i kliknij Instaluj.");
+                            return;
+                        }
                         // APK zbudowano bez jre8-arm.tar.gz -> pobierz JRE z GitHuba i wyciagnij z APK Pojava
                         ServerService.log("[app] W APK nie ma JRE - pobieram (ok. 46 MB) z GitHuba...");
                         File apk = new File(getFilesDir(), "jre-src.apk");

@@ -7,6 +7,10 @@ Jesli aplikacja sie wywali: ekran bledu pokazuje trace, zapis tez w /sdcard/MCSe
 APK ma ok. 80 MB - w srodku jest JRE 8 + Paper 1.12.2-1620 (OpenJDK 8 pod Androida API 19, z Google61/PojavLauncher-android4,
 licencja GPLv2+Classpath Exception, pliki LICENSE w tym folderze).
 
+x86 (np. Lenovo Yoga Tablet 2 z Intel Atom, Android 4.4): get-jre-x86.sh bierze JRE 8 x86 z PojavLaunchera i dokleja
+api19-x86/libapi19.so (nasze shimy funkcji libc z API 21). Aplikacja sama wybiera JRE wg ABI urzadzenia.
+Reczny wariant: wrzuc jre8-x86.tar.gz do /sdcard/MCServer/ i kliknij Instaluj.
+
 UZYCIE:
  1. Zainstaluj APK, uruchom, kliknij "Instaluj":
     - rozpakuje wbudowane JRE (ok. 100 MB w pamieci wewnetrznej, 1-3 min),

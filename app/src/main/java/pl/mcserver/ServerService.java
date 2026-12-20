@@ -73,6 +73,18 @@ public class ServerService extends Service {
         return null;
     }
 
+
+    /** Katalogi z bibliotekami JRE (x86: lib/i386, ARM: lib/aarch32) - nieistniejace sa pomijane przez linker. */
+    static String libPath(File home) {
+        String h = home.getAbsolutePath();
+        return h + "/lib/i386/jli:" + h + "/lib/i386:" + h + "/lib/i386/server:"
+             + h + "/lib/aarch32/jli:" + h + "/lib/aarch32:" + h + "/lib/aarch32/client:"
+             + h + "/lib/arm:" + h + "/lib/arm/server:" + h + "/lib/arm/client:"
+             + h + "/lib:" + h + "/lib/server";
+    }
+
+    static boolean isX86Jre(File home) { return new File(home, "lib/i386").isDirectory(); }
+
     @Override public IBinder onBind(Intent i) { return null; }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -114,29 +126,35 @@ public class ServerService extends Service {
             File home = java.getParentFile().getParentFile();
 
             String abi = android.os.Build.CPU_ABI;
-            if (abi == null || !abi.toLowerCase().startsWith("armeabi"))
+            final boolean x86jre = isX86Jre(home);
+            log("[app] JRE: " + (x86jre ? "x86 (Android 4.4 + libapi19)" : "ARM 32-bit") + ", ABI urzadzenia: " + abi);
+            if (!x86jre && (abi == null || !abi.toLowerCase().startsWith("armeabi")))
             {
                 boolean hou = new File("/system/bin/houdini").exists() || new File("/proc/sys/fs/binfmt_misc/arm_exe").exists();
                 log("[app] UWAGA: ABI urzadzenia to " + abi + ", a wbudowane JRE jest ARM 32-bit. Translator ARM (houdini): "
                         + (hou ? "jest - sprobuje uruchomic, ale moze byc wolno/niestabilnie" : "NIE znaleziono - Java prawdopodobnie sie nie uruchomi"));
             }
 
-            ProcessBuilder pb = new ProcessBuilder(
-                    java.getAbsolutePath(),
-                    "-Xms" + Math.max(32, ram / 2) + "M",
-                    "-Xmx" + ram + "M",
-                    "-XX:-UsePerfData",
-                    "-Dfile.encoding=UTF-8",
-                    "-Djava.io.tmpdir=" + new File(dir, "tmp").getAbsolutePath(),
-                    "-jar", jar.getName(), "nogui");
+            java.util.ArrayList<String> cmd = new java.util.ArrayList<String>();
+            cmd.add(java.getAbsolutePath());
+            cmd.add("-Xms" + Math.max(32, ram / 2) + "M");
+            cmd.add("-Xmx" + ram + "M");
+            cmd.add("-XX:-UsePerfData");
+            if (x86jre) {   // JRE x86 ma tylko VM "server" - ograniczamy do C1 i lekkiego GC (slaby tablet)
+                cmd.add("-XX:TieredStopAtLevel=1");
+                cmd.add("-XX:+UseSerialGC");
+                cmd.add("-XX:ReservedCodeCacheSize=48m");
+            }
+            cmd.add("-Dfile.encoding=UTF-8");
+            cmd.add("-Djava.io.tmpdir=" + new File(dir, "tmp").getAbsolutePath());
+            cmd.add("-jar"); cmd.add(jar.getName()); cmd.add("nogui");
+            ProcessBuilder pb = new ProcessBuilder(cmd);
             new File(dir, "tmp").mkdirs();
             pb.directory(dir);
             pb.redirectErrorStream(true);
             Map<String, String> env = pb.environment();
             env.put("JAVA_HOME", home.getAbsolutePath());
-            String lib = home + "/lib/aarch32/jli:" + home + "/lib/aarch32:" + home + "/lib/aarch32/client:"
-                    + home + "/lib/arm:" + home + "/lib/arm/server:" + home + "/lib/arm/client:"
-                    + home + "/lib:" + home + "/lib/server";
+            String lib = libPath(home);
             String old = env.get("LD_LIBRARY_PATH");
             env.put("LD_LIBRARY_PATH", old == null ? lib : lib + ":" + old);
             env.put("HOME", dir.getAbsolutePath());
@@ -201,7 +219,7 @@ public class ServerService extends Service {
             log("[diag] /system/lib/arm: " + (new File("/system/lib/arm/libc.so").exists() ? "jest libc.so" : "BRAK libc.so"));
             log("[diag] binfmt arm_exe: " + new File("/proc/sys/fs/binfmt_misc/arm_exe").exists()
                     + ", houdini: " + new File("/system/bin/houdini").exists());
-            String lib = home + "/lib/aarch32/jli:" + home + "/lib/aarch32:" + home + "/lib/aarch32/client";
+            String lib = libPath(home);
             String[][] tests = {
                 {java.getAbsolutePath(), "-version"},
                 {java.getAbsolutePath(), "-Xint", "-Xmx64M", "-Xss512k", "-XX:+UseSerialGC", "-version"},
