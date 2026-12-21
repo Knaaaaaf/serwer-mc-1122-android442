@@ -90,7 +90,7 @@ public class ServerService extends Service {
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (proc != null || starting) return START_NOT_STICKY;
         starting = true;
-        final int ram = intent != null ? intent.getIntExtra("ram", 256) : 256;
+        final int ram = intent != null ? intent.getIntExtra("ram", 512) : 512;
 
         try {
             Intent open = new Intent(this, MainActivity.class);
@@ -140,6 +140,7 @@ public class ServerService extends Service {
             cmd.add("-Xms" + Math.max(32, ram / 2) + "M");
             cmd.add("-Xmx" + ram + "M");
             cmd.add("-XX:-UsePerfData");
+            cmd.add("-XX:ErrorFile=" + new File(dir, "hs_err.log").getAbsolutePath());
             if (x86jre) {   // JRE x86 ma tylko VM "server" - ograniczamy do C1 i lekkiego GC (slaby tablet)
                 cmd.add("-XX:TieredStopAtLevel=1");
                 cmd.add("-XX:+UseSerialGC");
@@ -159,6 +160,7 @@ public class ServerService extends Service {
             env.put("LD_LIBRARY_PATH", old == null ? lib : lib + ":" + old);
             env.put("HOME", dir.getAbsolutePath());
 
+            new File(dir, "hs_err.log").delete();
             startMs = System.currentTimeMillis();
             log("[app] start: " + java + " -Xmx" + ram + "M -jar " + jar.getName());
             proc = pb.start();
@@ -235,6 +237,21 @@ public class ServerService extends Service {
                 while ((l = r.readLine()) != null) sb.append(l).append(" | ");
                 int c = q.waitFor();
                 log("[diag] " + java.getName() + " " + t[1] + (t.length > 2 ? " ..." : "") + " -> kod " + c + " " + sb);
+            }
+            File hs = new File(dir, "hs_err.log");
+            if (hs.isFile()) {
+                log("[diag] --- hs_err.log (raport awarii JVM) ---");
+                BufferedReader hr = new BufferedReader(new InputStreamReader(new java.io.FileInputStream(hs), "UTF-8"));
+                try {
+                    String hl; int hn = 0; boolean nat = false, st = false;
+                    while ((hl = hr.readLine()) != null && hn < 60) {
+                        if (hl.startsWith("Native frames")) { nat = true; hn += 0; }
+                        if (hl.startsWith("#") || hl.startsWith("siginfo") || hl.startsWith("Stack:") || hl.startsWith("Java frames")) { log("[hs] " + hl); hn++; }
+                        else if (nat && (hl.startsWith("C") || hl.startsWith("V") || hl.startsWith("j") || hl.startsWith("v") || hl.startsWith("[") || hl.startsWith("J"))) { log("[hs] " + hl); hn++; }
+                        else if (hl.length() == 0) nat = false;
+                    }
+                } finally { hr.close(); }
+                hs.delete();
             }
             String lc = sh("logcat", "-d", "-v", "brief", "-t", "300");
             int shown = 0;

@@ -203,3 +203,170 @@ EXPORT size_t mbrtoc32(u32 *pc, const char *s, size_t n, mbstate_ *ps) {
     ps->res[0] = (u8)have;
     return (size_t)-2;
 }
+
+/* ======================================================================
+ * dladdr - naprawa dla Androida 4.4: systemowy dladdr zwraca SCIEZKE WZGLEDNA (lub zawodzi), przez co HotSpot
+ * (os::jvm_path / init_system_properties_values) nie wyznacza lokalizacji libjvm.so i konczy sie SIGSEGV pod adresem 0.
+ * Tu: wolamy prawdziwy dladdr, a gdy sciezka jest wzgledna/brak - uzupelniamy ja z /proc/self/maps.
+ * ====================================================================== */
+extern void *dlopen(const char *name, int flags);
+extern void *dlsym(void *handle, const char *symbol);
+extern int   open(const char *path, int flags, ...);
+extern int   read(int fd, void *buf, size_t n);
+extern int   close(int fd);
+
+typedef struct { const char *dli_fname; void *dli_fbase; const char *dli_sname; void *dli_saddr; } Dl_info_;
+static char maps_buf[196608];     /* /proc/self/maps */
+static char path_buf[1024];       /* wynik: zawsze absolutna sciezka */
+
+static int hexv(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+static const char *parse_hex(const char *p, u64 *out) {
+    u64 v = 0; int d;
+    while ((d = hexv(*p)) >= 0) { v = (v << 4) | (u64)d; p++; }
+    *out = v; return p;
+}
+
+/* Szuka mapowania zawierajacego addr. Zwraca 1 i wypelnia path_buf oraz *base (poczatek obrazu pliku). */
+static int maps_lookup(u64 addr, u64 *base) {
+    int fd = open("/proc/self/maps", 0 /* O_RDONLY */);
+    int total = 0, n, found = 0;
+    char *p, *end;
+    if (fd < 0) return 0;
+    while (total < (int)sizeof(maps_buf) - 1 && (n = read(fd, maps_buf + total, sizeof(maps_buf) - 1 - total)) > 0) total += n;
+    close(fd);
+    maps_buf[total] = 0;
+    p = maps_buf; end = maps_buf + total;
+    while (p < end && !found) {
+        u64 lo, hi, off; const char *q = p;
+        char *eol = p; while (eol < end && *eol != '\n') eol++;
+        q = parse_hex(q, &lo); if (*q == '-') q++;
+        q = parse_hex(q, &hi);
+        if (addr >= lo && addr < hi) {
+            int f, i = 0;
+            while (*q == ' ') q++;
+            while (*q && *q != ' ') q++;                 /* perms */
+            while (*q == ' ') q++;
+            q = parse_hex(q, &off);
+            for (f = 0; f < 2; f++) { while (*q == ' ') q++; while (*q && *q != ' ' && q < eol) q++; }   /* dev, inode */
+            while (*q == ' ') q++;
+            if (*q == '/' && q < eol) {
+                while (q < eol && i < (int)sizeof(path_buf) - 1) path_buf[i++] = *q++;
+                path_buf[i] = 0; found = 1;
+                /* poczatek obrazu: najnizsze mapowanie z ta sama sciezka (liczymy od poczatku pliku maps) */
+                *base = lo - off;
+                {
+                    char *r = maps_buf;
+                    while (r < p) {
+                        char *e2 = r; u64 l2, h2; const char *z = r;
+                        int k;
+                        while (e2 < end && *e2 != '\n') e2++;
+                        z = parse_hex(z, &l2); if (*z == '-') z++; z = parse_hex(z, &h2);
+                        { const char *pp = z; u64 o2;
+                          while (*pp == ' ') pp++; while (*pp && *pp != ' ') pp++; while (*pp == ' ') pp++;
+                          pp = parse_hex(pp, &o2);
+                          for (k = 0; k < 2; k++) { while (*pp == ' ') pp++; while (*pp && *pp != ' ' && pp < e2) pp++; }
+                          while (*pp == ' ') pp++;
+                          if (*pp == '/' && pp < e2) {
+                              int j = 0, same = 1;
+                              while (pp + j < e2 && path_buf[j]) { if (pp[j] != path_buf[j]) { same = 0; break; } j++; }
+                              if (same && path_buf[j] == 0 && pp + j == e2 && o2 == 0) { *base = l2; break; }
+                          }
+                        }
+                        r = e2 + 1;
+                    }
+                }
+            }
+        }
+        p = eol + 1;
+    }
+    return found;
+}
+
+typedef int (*dladdr_fn)(const void *, Dl_info_ *);
+static dladdr_fn sys_dladdr;
+
+static int real_dladdr(const void *addr, Dl_info_ *info) {
+    if (!sys_dladdr) {
+        void *h = dlopen("libdl.so", 0);
+        if (h) sys_dladdr = (dladdr_fn)dlsym(h, "dladdr");
+    }
+    return sys_dladdr ? sys_dladdr(addr, info) : 0;
+}
+
+EXPORT int dladdr(const void *addr, Dl_info_ *info) {
+    int r = real_dladdr(addr, info);
+    u64 base = 0;
+    if (r && info->dli_fname && info->dli_fname[0] == '/') return r;      /* juz absolutna */
+    if (maps_lookup((u64)(u32)addr, &base)) {
+        info->dli_fname = path_buf;
+        if (!r) { info->dli_fbase = (void *)(u32)base; info->dli_sname = NULL; info->dli_saddr = NULL; }
+        return 1;
+    }
+    return r;
+}
+
+/* ======================================================================
+ * Reporter awarii (diagnostyka): przy SIGSEGV/SIGBUS/SIGILL/SIGFPE/SIGABRT wypisuje na stderr
+ * adres bledu, rejestry i slad stosu z nazwami bibliotek (przez dladdr). stderr trafia do konsoli aplikacji.
+ * Instaluje sie sam przy zaladowaniu biblioteki; JVM pozniej podmienia wlasne handlery (SEGV/BUS/ILL/FPE).
+ * ====================================================================== */
+static int real_dladdr(const void *addr, Dl_info_ *info);
+extern int write(int fd, const void *buf, size_t n);
+extern int sigaction(int sig, const void *act, void *old);
+
+struct sigaction_ { void *handler; unsigned long mask; int flags; void *restorer; };
+
+static void w_str(const char *s) { size_t n = 0; while (s[n]) n++; write(2, s, n); }
+static void w_hex(u32 v) {
+    char b[11]; int i; b[0] = '0'; b[1] = 'x';
+    for (i = 0; i < 8; i++) b[2 + i] = "0123456789abcdef"[(v >> (28 - 4 * i)) & 15];
+    b[10] = 0; w_str(b);
+}
+static void w_sym(u32 addr) {
+    Dl_info_ di;
+    if (real_dladdr((void *)addr, &di) && di.dli_fname) {
+        const char *f = di.dli_fname, *s = f; while (*s) s++; while (s > f && s[-1] != '/') s--;
+        w_str(s); w_str("+"); w_hex(addr - (u32)di.dli_fbase);
+        if (di.dli_sname) { w_str(" "); w_str(di.dli_sname); }
+    } else w_str("?");
+}
+
+static volatile int crash_once;
+static void crash_handler(int sig, void *info, void *uctx) {
+    u32 *mc = (u32 *)((char *)uctx + 20);           /* uc_mcontext (i386) */
+    u32 eip = mc[14], esp = mc[7], ebp = mc[6];
+    u32 fault = ((u32 *)info)[3];                   /* si_addr */
+    int i, shown = 0;
+    struct sigaction_ dfl;
+    if (crash_once++) return;
+    w_str("\n[crash] SIGNAL "); w_hex((u32)sig); w_str(" adres bledu "); w_hex(fault);
+    w_str("\n[crash] eip="); w_hex(eip); w_str(" "); w_sym(eip);
+    w_str("\n[crash] esp="); w_hex(esp); w_str(" ebp="); w_hex(ebp);
+    w_str(" eax="); w_hex(mc[11]); w_str(" ebx="); w_hex(mc[8]);
+    w_str(" ecx="); w_hex(mc[10]); w_str(" edx="); w_hex(mc[9]);
+    w_str(" esi="); w_hex(mc[5]); w_str(" edi="); w_hex(mc[4]);
+    w_str("\n[crash] stos (adresy w bibliotekach):\n");
+    for (i = 0; i < 1024 && shown < 28; i++) {
+        u32 w = ((u32 *)esp)[i];
+        Dl_info_ di;
+        if (w > 0x1000 && real_dladdr((void *)w, &di) && di.dli_fname) {
+            w_str("[crash]  sp+"); w_hex((u32)i * 4); w_str("  "); w_sym(w); w_str("\n"); shown++;
+        }
+    }
+    w_str("[crash] koniec\n");
+    dfl.handler = (void *)0; dfl.mask = 0; dfl.flags = 0; dfl.restorer = (void *)0;   /* SIG_DFL */
+    sigaction(sig, &dfl, (void *)0);
+}
+
+__attribute__((constructor)) static void crash_reporter_init(void) {
+    struct sigaction_ sa;
+    static const int sigs[] = { 11, 7, 4, 8, 6 };
+    int i;
+    sa.handler = (void *)crash_handler; sa.mask = 0; sa.flags = 4 /* SA_SIGINFO */; sa.restorer = (void *)0;
+    for (i = 0; i < 5; i++) sigaction(sigs[i], &sa, (void *)0);
+}

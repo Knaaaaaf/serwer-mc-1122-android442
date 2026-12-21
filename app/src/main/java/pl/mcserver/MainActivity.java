@@ -46,7 +46,7 @@ public class MainActivity extends Activity implements ServerService.Listener {
             public void onClick(View v) { install(); } });
         ((Button) findViewById(R.id.btnStart)).setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                int ram = 256;
+                int ram = 512;
                 try { ram = Integer.parseInt(etRam.getText().toString().trim()); } catch (Exception ignored) {}
                 Intent i = new Intent(MainActivity.this, ServerService.class);
                 i.putExtra("ram", ram);

@@ -24,7 +24,7 @@
         <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
             android:text="RAM (MB): "/>
         <EditText android:id="@+id/etRam" android:layout_width="100dp"
-            android:layout_height="wrap_content" android:inputType="number" android:text="256"/>
+            android:layout_height="wrap_content" android:inputType="number" android:text="512"/>
     </LinearLayout>
 
     <EditText android:id="@+id/etUrl" android:layout_width="match_parent"
